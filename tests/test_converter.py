@@ -64,24 +64,28 @@ def test_csv_conversion_single_and_two_member_groups() -> None:
     assert result.group_count == 2
     assert result.student_count == 3
 
+    template_wb = openpyxl.load_workbook(DEFAULT_TEMPLATE_PATH)
+    expected_title = template_wb.active.title
+    template_wb.close()
+
     wb, ws = _load_output_ws(result.excel_bytes)
-    assert ws.title == "Dr. Ayesha Kashif"
+    assert ws.title == expected_title
 
     # Row 2 headers intact
     headers = [ws.cell(2, c).value for c in range(1, 7)]
     assert headers == ["Sr. #", "Student ID", "Student Name", "Program", "Project ID", "Project Title"]
 
-    # Group 1 (2 members -> rows 3 and 4)
+    # Group 1 (2 members -> rows 3 and 4; no Program column so Program is blank)
     assert [ws.cell(3, c).value for c in range(1, 7)] == [
-        1, "701001", "Ali Khan", "BSCS", "P01", "Smart Attendance"
+        1, "701001", "Ali Khan", None, "P01", "Smart Attendance"
     ]
     assert [ws.cell(4, c).value for c in range(1, 5)] == [
-        2, "701002", "Sara Ahmed", "BSCS"
+        2, "701002", "Sara Ahmed", None
     ]
 
     # Group 2 (1 member -> row 5)
     assert [ws.cell(5, c).value for c in range(1, 7)] == [
-        3, "701003", "Bilal Raza", "BSCS", "P02", "Budget Tracker"
+        3, "701003", "Bilal Raza", None, "P02", "Budget Tracker"
     ]
 
     # Merged cells for Group 1 Project ID (E3:E4) and Project Title (F3:F4), none for Group 2
@@ -223,7 +227,7 @@ def test_more_than_69_students_copies_template_styles() -> None:
     _, ws = _load_output_ws(result.excel_bytes)
     # Row 82 is the 80th student (row 3 + 79)
     assert ws.cell(82, 1).value == 80
-    assert ws.cell(82, 4).value == "BSCS"
+    assert ws.cell(82, 4).value is None
     assert ws.cell(81, 5).value == "P40"
     assert ws.cell(82, 2).border.top.style is not None
     assert "E81:E82" in {str(r) for r in ws.merged_cells.ranges}
@@ -246,3 +250,112 @@ def test_template_file_not_modified_on_disk() -> None:
     convert_uploaded_file(_make_csv_bytes(rows), "test.csv")
     after = Path(DEFAULT_TEMPLATE_PATH).read_bytes()
     assert before == after
+
+
+def test_shared_program_column_case_insensitive_and_blank_cells() -> None:
+    cols = [*REQUIRED_COLUMNS, "degree program"]
+    rows = [
+        {
+            "Timestamp": "2026-10-01 09:00:00",
+            "Member 1 Name": "Ali Khan",
+            "Member 1 Sap": "701001",
+            "Member 2 Name": "Sara Ahmed",
+            "Member 2 Sap": "701002",
+            "Project Title": "Smart Attendance",
+            "Project Description": "Desc",
+            "degree program": "BSAI",
+        },
+        {
+            "Timestamp": "2026-10-01 09:05:00",
+            "Member 1 Name": "Bilal Raza",
+            "Member 1 Sap": "701003",
+            "Member 2 Name": "",
+            "Member 2 Sap": "",
+            "Project Title": "Budget Tracker",
+            "Project Description": "Desc",
+            "degree program": "",
+        },
+    ]
+
+    result = convert_uploaded_file(_make_csv_bytes(rows, columns=cols), "shared_prog.csv")
+    _, ws = _load_output_ws(result.excel_bytes)
+
+    assert ws.cell(3, 4).value == "BSAI"
+    assert ws.cell(4, 4).value == "BSAI"
+    assert ws.cell(5, 4).value is None
+
+
+def test_separate_member_program_columns_and_empty_cell() -> None:
+    cols = [*REQUIRED_COLUMNS, "member 1 program", "Member 2 Program"]
+    rows = [
+        {
+            "Timestamp": "2026-10-01 09:00:00",
+            "Member 1 Name": "Ali Khan",
+            "Member 1 Sap": "701001",
+            "Member 2 Name": "Sara Ahmed",
+            "Member 2 Sap": "701002",
+            "Project Title": "Cross-Disciplinary App",
+            "Project Description": "Desc",
+            "member 1 program": "BSCS",
+            "Member 2 Program": "BSSE",
+        },
+        {
+            "Timestamp": "2026-10-01 09:05:00",
+            "Member 1 Name": "Hina Tariq",
+            "Member 1 Sap": "701003",
+            "Member 2 Name": "Usman Ali",
+            "Member 2 Sap": "701004",
+            "Project Title": "Data Tool",
+            "Project Description": "Desc",
+            "member 1 program": "BSDS",
+            "Member 2 Program": "",
+        },
+    ]
+
+    result = convert_uploaded_file(_make_xlsx_bytes(rows, columns=cols), "per_member_prog.xlsx")
+    _, ws = _load_output_ws(result.excel_bytes)
+
+    assert ws.cell(3, 4).value == "BSCS"
+    assert ws.cell(4, 4).value == "BSSE"
+    assert ws.cell(5, 4).value == "BSDS"
+    assert ws.cell(6, 4).value is None
+
+
+def test_duplicate_sap_takes_program_from_latest_submission() -> None:
+    cols = [*REQUIRED_COLUMNS, "Member 1 Program", "Member 2 Program"]
+    rows = [
+        {
+            "Timestamp": "2026-10-01 08:00:00",
+            "Member 1 Name": "Ali Khan",
+            "Member 1 Sap": "701001",
+            "Member 2 Name": "",
+            "Member 2 Sap": "",
+            "Project Title": "Old Project",
+            "Project Description": "Old",
+            "Member 1 Program": "BSIT",
+            "Member 2 Program": "",
+        },
+        {
+            "Timestamp": "2026-10-01 10:00:00",
+            "Member 1 Name": "Ali Khan",
+            "Member 1 Sap": "701001",
+            "Member 2 Name": "Sara Ahmed",
+            "Member 2 Sap": "701002",
+            "Project Title": "New Project",
+            "Project Description": "New",
+            "Member 1 Program": "BSCS",
+            "Member 2 Program": "BSAI",
+        },
+    ]
+
+    result = convert_uploaded_file(_make_csv_bytes(rows, columns=cols), "dup_prog.csv")
+    assert len(result.warnings) == 1
+    assert "701001" in result.warnings[0]
+    assert result.student_count == 2
+
+    _, ws = _load_output_ws(result.excel_bytes)
+    assert ws.cell(3, 2).value == "701001"
+    assert ws.cell(3, 4).value == "BSCS"
+    assert ws.cell(4, 2).value == "701002"
+    assert ws.cell(4, 4).value == "BSAI"
+

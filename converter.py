@@ -20,7 +20,6 @@ REQUIRED_COLUMNS: tuple[str, ...] = (
     "Project Description",
 )
 
-PROGRAM_NAME = "BSCS"
 HEADER_ROW = 2
 DATA_START_ROW = 3
 DEFAULT_TEMPLATE_PATH = Path(__file__).resolve().parent / "template.xlsx"
@@ -94,16 +93,35 @@ def validate_columns(df: pd.DataFrame) -> None:
         raise MissingColumnsError(missing)
 
 
-def _extract_groups(df: pd.DataFrame) -> tuple[list[tuple[str, list[tuple[str, str]]]], list[str]]:
+def _resolve_program_columns(columns: pd.Index) -> tuple[str | None, str | None]:
+    """Resolve Member 1 and Member 2 program column names from the DataFrame columns."""
+    program_cols = [col for col in columns if "program" in col.lower()]
+    if not program_cols:
+        return None, None
+
+    m1_col = next((c for c in program_cols if "member 1" in c.lower()), None)
+    m2_col = next((c for c in program_cols if "member 2" in c.lower()), None)
+    shared_col = next(
+        (c for c in program_cols if "member 1" not in c.lower() and "member 2" not in c.lower()),
+        None,
+    )
+    return m1_col or shared_col, m2_col or shared_col
+
+
+def _extract_groups(
+    df: pd.DataFrame,
+) -> tuple[list[tuple[str, list[tuple[str, str, str]]]], list[str]]:
     """
     Parse form responses, resolve duplicate SAP IDs by keeping the latest submission,
-    and return (groups, warnings) where each group is (project_title, [(sap, name), ...]).
+    and return (groups, warnings) where each group is (project_title, [(sap, name, program), ...]).
     """
     validate_columns(df)
 
     working = df.dropna(how="all").copy()
     if working.empty:
         return [], []
+
+    m1_prog_col, m2_prog_col = _resolve_program_columns(working.columns)
 
     working["_orig_order"] = range(len(working))
     working["_parsed_ts"] = pd.to_datetime(working["Timestamp"], errors="coerce")
@@ -121,19 +139,21 @@ def _extract_groups(df: pd.DataFrame) -> tuple[list[tuple[str, list[tuple[str, s
     for _, row in working.iterrows():
         m1_name = _clean_str(row["Member 1 Name"])
         m1_sap = _clean_sap(row["Member 1 Sap"])
+        m1_prog = _clean_str(row[m1_prog_col]) if m1_prog_col else ""
         m2_name = _clean_str(row["Member 2 Name"])
         m2_sap = _clean_sap(row["Member 2 Sap"])
+        m2_prog = _clean_str(row[m2_prog_col]) if m2_prog_col else ""
         title = _clean_str(row["Project Title"])
 
-        members: list[tuple[str, str]] = []
+        members: list[tuple[str, str, str]] = []
         if m1_sap or m1_name:
-            members.append((m1_sap, m1_name))
+            members.append((m1_sap, m1_name, m1_prog))
         if m2_sap or m2_name:
             if m2_sap and m2_sap == m1_sap:
                 # Same SAP listed twice in one submission; keep Member 1.
                 pass
             else:
-                members.append((m2_sap, m2_name))
+                members.append((m2_sap, m2_name, m2_prog))
 
         if not members:
             continue
@@ -143,18 +163,18 @@ def _extract_groups(df: pd.DataFrame) -> tuple[list[tuple[str, list[tuple[str, s
     # Walk from latest to earliest so each SAP ID is kept only in its latest submission.
     seen_saps: set[str] = set()
     duplicate_saps: list[str] = []
-    deduped_reversed: list[tuple[str, list[tuple[str, str]]]] = []
+    deduped_reversed: list[tuple[str, list[tuple[str, str, str]]]] = []
 
     for sub in reversed(submissions):
-        kept_members: list[tuple[str, str]] = []
-        for sap, name in sub["members"]:
+        kept_members: list[tuple[str, str, str]] = []
+        for sap, name, prog in sub["members"]:
             if sap:
                 if sap in seen_saps:
                     if sap not in duplicate_saps:
                         duplicate_saps.append(sap)
                     continue
                 seen_saps.add(sap)
-            kept_members.append((sap, name))
+            kept_members.append((sap, name, prog))
 
         if kept_members:
             deduped_reversed.append((sub["title"], kept_members))
@@ -205,14 +225,14 @@ def build_workbook_from_dataframe(
         project_id = f"P{group_idx:02d}"
         group_start_row = current_row
 
-        for sap, name in members:
+        for sap, name, program in members:
             if current_row > last_template_sr_row and current_row > DATA_START_ROW:
                 _copy_row_style(ws, DATA_START_ROW, current_row)
 
             ws.cell(current_row, 1, value=sr_no)
             ws.cell(current_row, 2, value=sap)
             ws.cell(current_row, 3, value=name)
-            ws.cell(current_row, 4, value=PROGRAM_NAME)
+            ws.cell(current_row, 4, value=program or None)
             ws.cell(current_row, 5, value=project_id)
             ws.cell(current_row, 6, value=project_title)
 
